@@ -8,6 +8,7 @@ import requests
 
 
 class Airflow:
+    # store the HTTP session and the Airflow API URL in the Airflow object
     def __init__(self, session: requests.Session):
         self.session = session
         self.url = os.environ.get("RENEWFLOW_AIRFLOW_URL") or (
@@ -18,6 +19,7 @@ class Airflow:
             raise ValueError("benchmark Airflow URL must point to the local API server")
         self.expires = 0.0
 
+    # Method to send an HTTP request to the Airflow API
     def _request(self, method: str, path: str, **kwargs) -> dict:
         try:
             result = self.session.request(
@@ -29,6 +31,7 @@ class Airflow:
             raise RuntimeError(f"Airflow API returned HTTP {result.status_code} for {path}")
         return result.json()
 
+    # Wrapper method to call the Airflow API with login information if token is missing or expired
     def call(self, method: str, path: str, **kwargs) -> dict:
         if perf_counter() >= self.expires:
             password = os.environ.get("AIRFLOW_UI_PASSWORD")
