@@ -16,6 +16,11 @@ def record_attempt(
     stage: str,
     attempt: int = 1,
 ) -> Iterator[dict[str, int]]:
+    """Track the start, duration, and outcome of one stage attempt.
+
+    Yield a counter dictionary to the stage and emit the final timing, counts,
+    and outcome even if the stage raises an exception.
+    """
     started_at = datetime.now(UTC).isoformat()
     start = perf_counter()
     event = {

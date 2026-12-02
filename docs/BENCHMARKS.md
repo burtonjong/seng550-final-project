@@ -49,7 +49,7 @@ docker compose --profile airflow exec -T airflow-scheduler \
 
 Unpause `renewflow_authority_batches` and let other runs finish. If Airflow reports a manifest mismatch, reapply Compose after changing the replay mount. If the container cannot read the public CSVs, check Docker file sharing and their permissions. On macOS, prepend `caffeinate -i` to the benchmark command and leave the lid open.
 
-## 3. Run the benchmark
+## 3. Run the benchmark (this might take a while)
 
 ```sh
 results_dir=$(mktemp -d .renewflow/benchmark-results-XXXXXX)
@@ -71,6 +71,8 @@ uv run --locked --env-file .env python -m experiments.batch_benchmark \
 uv run --locked python -m experiments.report \
   --results-dir .renewflow/extended-results-XXXXX --tables-only
 ```
+
+**Note: you must replace the `XXXXX` with whatever your results folder is named**
 
 Open `recovery.csv` for recovery time, repeated work, and operator intervention. Keep the clean timing table for the scalability comparison.
 

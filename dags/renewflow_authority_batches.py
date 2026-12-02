@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 
 
 def _run_stage(index: int, stage: str, source: str | None):
+    """Pass the Airflow configuration and attempt to `renewflow.batch.execute_stage()`."""
     context = get_current_context()
     conf = context["dag_run"].conf or {}
     try:
@@ -42,6 +43,7 @@ def transform(index: int, source: str) -> str:
 
 @task(retries=LOAD_RETRIES, retry_delay=timedelta(seconds=LOAD_RETRY_DELAY), do_xcom_push=False)
 def load(index: int, source: str) -> None:
+    """Call `_run_stage()` to load staged data with Airflow's task retry policy."""
     _run_stage(index, "load", source)
 
 

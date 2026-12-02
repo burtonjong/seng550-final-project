@@ -55,6 +55,11 @@ LOAD_FAULT = "CISO load after three committed days"
 
 
 def prepare_input(replay: BatchReplay, days: int) -> dict:
+    """Calculate expected row counts and checksums from the selected source dates.
+
+    `run_suite()` calls this before timing so `run_trial()` can verify the
+    output against the original CSVs.
+    """
     dates = replay.selected_dates(days)
     observation_hash = hashlib.sha256()
     subregional_hash = hashlib.sha256()
@@ -96,7 +101,7 @@ def prepare_input(replay: BatchReplay, days: int) -> dict:
 
 
 def verify_runner_sources(replay: BatchReplay, manifest: Path, airflow_manifest: str) -> None:
-    """Verify the host and the scheduler see the same inputs before timing."""
+    """Check the manifest and CSV hashes on the host and in the scheduler."""
     verify_sources(replay.csv_sources)
     payload = {
         "sources": replay.csv_sources, "manifest": airflow_manifest,
@@ -144,6 +149,10 @@ def _verify_subregional_output(schema: str) -> dict:
 
 
 def _python_trial(args, trial_id: str, schema: str, days: int, fault: bool) -> tuple[float, bool]:
+    """Run `python -m renewflow.batch` and return elapsed time and success.
+
+    Pass `--inject-load-failure` for a recovery trial.
+    """
     command = [
         sys.executable, "-m", "renewflow.batch", "--manifest", str(args.manifest),
         "--days", str(days), "--run-id", trial_id,
@@ -160,6 +169,11 @@ def _python_trial(args, trial_id: str, schema: str, days: int, fault: bool) -> t
 
 
 def _airflow_trial(args, airflow: Airflow, trial_id: str, schema: str, days: int, fault: bool) -> tuple[float, dict, list[dict]]:
+    """Submit a DAG run and return elapsed time and its run and task records.
+
+    The DAG in `dags/renewflow_authority_batches.py` receives the manifest,
+    workload size, trial schema, and fault flag through the Airflow API.
+    """
     runs_path = f"/dags/{BATCH_DAG}/dagRuns"
     run_id = f"manual__{trial_id}"
     path = f"{runs_path}/{run_id}"
@@ -186,6 +200,7 @@ def _airflow_trial(args, airflow: Airflow, trial_id: str, schema: str, days: int
 
 
 def _attempt_metrics(events: list[dict], launched_at: datetime) -> dict:
+    """Summarize first-attempt outcomes, retries, and task overlap for `run_trial()`."""
     first = [event for event in events if event["attempt"] == 1]
     times = []
     starts = []
@@ -217,6 +232,12 @@ def _attempt_metrics(events: list[dict], launched_at: datetime) -> dict:
 
 
 def _verify_attempts(events: list[dict], fault: bool, days: int, inputs: dict) -> dict:
+    """Check the expected attempt outcomes and return recovery metrics.
+
+    For a fault trial, verify that only CISO Load failed and retried, check
+    the committed days and changed rows, and time recovery from failure
+    to successful Load completion.
+    """
     by_attempt = {(event["stage"], event["attempt"]): event for event in events}
     target = "load_authority_0"
     expected = {(stage, 1): "failed" if fault and stage == target else "success" for stage in BATCH_TASKS}
@@ -257,6 +278,12 @@ def run_trial(
     args, airflow: Airflow, days: int, runner: str, slots: int, inputs: dict,
     authorities: tuple[str, ...], directory: Path, references: dict, *, fault: bool = False,
 ) -> dict:
+    """Set up, time, and verify one trial, then save the result as JSON.
+
+    Create a fresh staging directory and PostgreSQL schema before timing.
+    After the runner finishes, call `read_attempts()` and `_verify_attempts()`,
+    then check the database row counts and checksums.
+    """
     trial_id = uuid4().hex
     schema = f"trial_{trial_id}"
     work = trial_work(schema)
@@ -351,6 +378,12 @@ def run_trial(
 
 
 def run_suite(args, airflow: Airflow, replay: BatchReplay) -> None:
+    """Plan and run the clean and recovery trials requested by `main()`.
+
+    Call `prepare_input()` for each workload and configure Airflow slots before
+    calling `run_trial()`. Recovery-only mode uses saved seven-day clean results
+    as its reference and reuses verified recovery trials.
+    """
     if 7 not in replay.cohorts or (args.mode != "recovery" and 30 not in replay.cohorts):
         raise ValueError("the benchmark suite requires complete 7-day and 30-day cohorts")
     workloads = (7,) if args.mode == "recovery" else replay.cohorts
@@ -411,6 +444,10 @@ def run_suite(args, airflow: Airflow, replay: BatchReplay) -> None:
 
 
 def main() -> None:
+    """Parse the benchmark options and load the workload manifest.
+
+    Call `verify_runner_sources()` before handing control to `run_suite()`.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=Path(".renewflow/csv-benchmark/manifest.json"))
     parser.add_argument("--output-dir", type=Path, required=True)
