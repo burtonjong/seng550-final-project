@@ -1,3 +1,4 @@
+#Shared condfiguration for all airflow services
 x-airflow: &airflow
   profiles: [airflow]
   build: .
@@ -20,6 +21,7 @@ x-airflow: &airflow
     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     RENEWFLOW_STAGING_DIR: /opt/airflow/staging
     RENEWFLOW_CSV_DIR: /opt/airflow/csv
+  # Mount local directories into the container for dags, csv data, replay data, staging data, logs, and local files
   volumes:
     - ./dags:/opt/airflow/dags:ro
     - ${RENEWFLOW_CSV_DIR:-./data}:/opt/airflow/csv:ro
@@ -27,24 +29,25 @@ x-airflow: &airflow
     - ${RENEWFLOW_STAGING_DIR:-./.renewflow/staging}:/opt/airflow/staging
     - airflow_logs:/opt/airflow/logs
     - airflow_local:/opt/airflow/local
-
+#Define the services for the docker compose file, including postgres and airflow services
 services:
   postgres:
-    image: postgres:18
+    image: postgres:18 #official postgres image
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-renewflow}
       POSTGRES_USER: ${POSTGRES_USER:-renewflow}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432" #Local only
     volumes:
-      - postgres_data:/var/lib/postgresql
+      - postgres_data:/var/lib/postgresql #Persist even if container is removed
+    #Health check every 5 seconds, timeout after 3 seconds, retry up to 12 times before marking as unhealthy
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""] 
       interval: 5s
       timeout: 3s
       retries: 12
-
+  #One time airflow initialization service to run the bootstrap script and migrate the database, depends on postgres being healthy
   airflow-init:
     <<: *airflow
     environment:
@@ -55,6 +58,7 @@ services:
       postgres:
         condition: service_healthy
 
+  #Airflow API server service. API on local only
   airflow-api:
     <<: *airflow
     command: api-server
@@ -69,6 +73,7 @@ services:
       timeout: 5s
       retries: 24
 
+  #Airflow scheduler service. Max slots 4
   airflow-scheduler:
     <<: *airflow
     environment:
@@ -78,14 +83,14 @@ services:
     depends_on:
       airflow-api:
         condition: service_healthy
-
+  #Airflow dag processor service
   airflow-dag-processor:
     <<: *airflow
     command: dag-processor
     depends_on:
       airflow-init:
         condition: service_completed_successfully
-
+#Docker volumes for persisting postgres data, airflow logs, and airflow local files
 volumes:
   postgres_data:
   airflow_logs:

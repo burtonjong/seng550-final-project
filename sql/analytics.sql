@@ -1,3 +1,4 @@
+-- View that combines all metrics into one row for each authority and hour 
 CREATE OR REPLACE VIEW hourly_energy_summary AS
 WITH aligned AS (
     SELECT
@@ -17,6 +18,7 @@ SELECT
     solar_mwh,
     wind_mwh,
     demand_mwh,
+    -- Total energy from solar and wind, the ratio of solar+wind to demand, and the difference between demand and solar+wind.
     solar_mwh + wind_mwh AS solar_wind_mwh,
     CASE WHEN demand_mwh > 0
         THEN (solar_mwh + wind_mwh) / demand_mwh
@@ -24,10 +26,12 @@ SELECT
     demand_mwh - solar_mwh - wind_mwh AS demand_minus_solar_wind_mwh
 FROM aligned;
 
+--View to aggregate hourly energy summary into daily summaries for each respondent
 CREATE OR REPLACE VIEW daily_energy_summary AS
 WITH daily AS (
     SELECT
         respondent,
+        -- Take only date part of UTC timestamp to group by day
         (hour_start_utc AT TIME ZONE 'UTC')::date AS utc_date,
         COUNT(*) AS observed_hours,
         SUM(solar_mwh) AS solar_mwh,
@@ -47,6 +51,7 @@ SELECT
     demand_mwh,
     solar_wind_mwh,
     peak_hourly_demand_mwh,
+    --Energy/demand ratio for the day
     CASE WHEN demand_mwh > 0
         THEN solar_wind_mwh / demand_mwh
     END AS solar_wind_to_demand_ratio
