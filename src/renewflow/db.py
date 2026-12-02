@@ -6,9 +6,17 @@ import re
 import pandas as pd
 import psycopg
 
+#load: write validated rows into PostgreSQL.
+
+#[skim] benchmarks write to a separate database; each trial gets its own schema (see below).
 BENCHMARK_DATABASE = "renewflow_benchmark"
 
 _KEY = ["respondent", "hour_start_utc", "metric"]
+#upsert = "insert, or update if the row already exists". This is what makes re-running safe (idempotent):
+#- new (authority, hour, metric)       -> INSERT
+#- existing key with a different value  -> UPDATE
+#- existing key with the same value     -> nothing happens (the WHERE clause), counted as 0 changes
+#so loading the same day twice never creates duplicates, and the second load reports 0 rows changed.
 _UPSERT = """
     INSERT INTO hourly_observations (respondent, hour_start_utc, metric, value_mwh)
     VALUES (%s, %s, %s, %s)
@@ -16,6 +24,7 @@ _UPSERT = """
     SET value_mwh = EXCLUDED.value_mwh
     WHERE hourly_observations.value_mwh IS DISTINCT FROM EXCLUDED.value_mwh
 """
+#same pattern for zone-level demand, keyed by (authority, hour, zone).
 _UPSERT_SUBREGIONAL = """
     INSERT INTO hourly_subregional_demand (respondent, hour_start_utc, subregion, value_mwh)
     VALUES (%s, %s, %s, %s)
@@ -25,6 +34,8 @@ _UPSERT_SUBREGIONAL = """
 """
 
 
+#[skim] open a connection using the .env settings. For benchmarks, point search_path at the
+#trial's own schema (trial_<32 hex>) so every trial starts from empty tables.
 def connect_observations(*, benchmark_schema: str | None = None) -> psycopg.Connection:
     password = os.environ.get("POSTGRES_PASSWORD")
     if not password:
@@ -48,6 +59,7 @@ def connect_observations(*, benchmark_schema: str | None = None) -> psycopg.Conn
     )
 
 
+#[skim] convert a DataFrame into plain tuples for the SQL statement, sorted by key.
 def _day_rows(observations: pd.DataFrame, keys: list[str]):
     # Visit keys in the same order when more than one run writes the same day.
     batch = observations[keys + ["value_mwh"]].sort_values(keys)
@@ -61,6 +73,10 @@ def load_day(
     connection: psycopg.Connection, observations: pd.DataFrame, *, subregional: pd.DataFrame | None = None
 ) -> int:
     """Upsert one validated day and return the number of inserted or updated rows."""
+    #one transaction per authority-day: a day is either fully saved or not saved at all.
+    #if the process dies halfway through a day, Postgres rolls that day back, and the
+    #days already committed stay committed. Together with the upsert, a retry can just
+    #start over from day 1: committed days are re-written with no changes.
     with connection.transaction(), connection.cursor() as cursor:
         cursor.executemany(_UPSERT, _day_rows(observations, _KEY))
         changed_rows = cursor.rowcount

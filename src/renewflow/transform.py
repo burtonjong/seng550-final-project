@@ -9,10 +9,15 @@ import pandas as pd
 from renewflow.eia import RESPONDENT, SERIES
 
 
+#transform: turn raw text values into clean, typed hourly rows, or reject the day.
+#rule of thumb: either we get exactly 24 good hours for a series, or ValidationError.
+
+
 class ValidationError(ValueError):
     """The EIA rows cannot be used to publish the requested series and day."""
 
 
+#[skim] result of normalize_series: the clean rows plus a few data-quality counters.
 @dataclass
 class NormalizedSeries:
     observations: pd.DataFrame
@@ -21,6 +26,7 @@ class NormalizedSeries:
     negative_generation_hours: int
 
 
+#[skim] parse one MWh value as an exact Decimal; returns None for blanks, junk, NaN or infinity.
 def _parse_mwh(value: object) -> Decimal | None:
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         return None
@@ -34,6 +40,11 @@ def _parse_mwh(value: object) -> Decimal | None:
     return number if number.is_finite() else None
 
 
+#checks shared by every series (authority-level and zone-level):
+#1. units are MWh
+#2. timestamps are valid hourly labels
+#3. after shifting hour-ending -> hour-start, every hour falls inside this UTC day
+#4. every value is a real number
 def _hourly_values(frame: pd.DataFrame, utc_date: date, context: str):
     wrong_units = ~frame["value-units"].eq("megawatthours")
     if wrong_units.any():
@@ -66,6 +77,7 @@ def normalize_series(
     metric: str, utc_date: date, rows: list[dict[str, object]], *, respondent: str = RESPONDENT
 ) -> NormalizedSeries:
     """Return 24 unique, sorted hourly observations or raise ValidationError."""
+    #used for solar, wind and demand of ONE authority on ONE day.
     if metric not in SERIES:
         raise ValueError("metric must be solar, wind, or demand")
     facet, code = SERIES[metric]
@@ -77,10 +89,13 @@ def normalize_series(
     frame = pd.DataFrame(
         rows, columns=["respondent", facet, "value-units", "period", "value"], dtype=object
     )
+    #every row must belong to the authority and series we asked for.
     wrong_series = ~(frame["respondent"].eq(respondent) & frame[facet].eq(code))
     if wrong_series.any():
         raise ValidationError(f"{context}: {wrong_series.sum()} mismatched series identifiers")
     hour_starts, expected, values = _hourly_values(frame, utc_date, context)
+    #demand must be positive. Generation may be slightly negative (e.g. solar plants
+    #drawing power at night), so negatives are counted, not rejected.
     if metric == "demand":
         nonpositive = (values <= 0).sum()
         if nonpositive:
@@ -93,11 +108,13 @@ def normalize_series(
             "metric": metric,
             "value_mwh": values,
         }
-    ).drop_duplicates()
+    ).drop_duplicates()  #identical duplicate rows are harmless, so drop them
+    #two DIFFERENT values for the same hour means we can't trust either one.
     conflicts = observations.duplicated("hour_start_utc", keep=False)
     if conflicts.any():
         count = observations.loc[conflicts, "hour_start_utc"].nunique()
         raise ValidationError(f"{context}: {count} hours with conflicting duplicate values")
+    #all 24 hours must be present, otherwise the whole day is rejected.
     missing = expected.difference(observations["hour_start_utc"])
     if len(missing):
         hours = ", ".join(missing.strftime("%Y-%m-%dT%H:%MZ"))
@@ -116,6 +133,8 @@ def normalize_subregional_demand(
     utc_date: date, rows: list[dict[str, object]], *, respondent: str, subregions: tuple[str, ...],
 ) -> pd.DataFrame:
     """Validate a UTC day of nonnegative demand for each selected subregion."""
+    #same idea as normalize_series, but for load-zone demand: right authority and zone,
+    #no negative demand, no conflicting duplicates, 24 hours for EVERY zone.
     context = f"{utc_date} {respondent} subregional demand"
     if any(not isinstance(row, dict) for row in rows):
         raise ValidationError(f"{context}: invalid records")

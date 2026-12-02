@@ -15,11 +15,20 @@ from renewflow.transform import ValidationError
 
 ONE_DAY = timedelta(days=1)
 
+#data prep (step 2 in docs/BENCHMARKS.md). Run ONCE before any benchmark.
+#input:  the 8 downloaded EIA-930 CSVs in data/ (Balance + Subregion, 2024-2025).
+#output: replay/manifest.json, the single "contract" both runners read:
+#- which CSV files to use (+ size and SHA-256 so nobody can swap the data)
+#- which UTC days are usable (complete for ALL four authorities)
+#- the workload sizes ("cohorts") to benchmark: 1, 7, 30, ... days
+#the manifest only lists days; it does not copy the data. Each runner re-reads the CSVs itself.
+
 
 def import_csv(
     input_dir: Path, output: Path, start: date, end: date | None = None, *,
     extra_cohorts: tuple[int, ...] = (),
 ) -> dict:
+    #[skim] argument sanity checks: only completed UTC days, start before end.
     extra_cohorts = tuple(sorted(set(extra_cohorts)))
     today = datetime.now(UTC).date()
     if end is not None and end > today:
@@ -27,9 +36,14 @@ def import_csv(
     if start >= (end or today):
         raise ValueError("end date must be later than start date")
     paths = tuple(sorted(input_dir.glob("*.csv")))
+    #fingerprint every CSV (filename, byte size, SHA-256) so the benchmark can prove
+    #both runners used exactly the same input files.
     sources = [describe_source(path) for path in paths]
+    #[skim] with no --end-date, scan the CSVs once to find the last day that has data.
     records = None if end is not None else collect_rows(paths, start, today)
     stop = end if end is not None else max(day for _, day in records) + ONE_DAY
+    #[skim] re-running with identical inputs returns the existing manifest instead of
+    #overwriting it; anything else refuses to touch an existing directory.
     if output.exists():
         manifest = output / "manifest.json"
         if manifest.is_file():
@@ -44,8 +58,13 @@ def import_csv(
                 read_batch_replay(manifest)
                 return saved
         raise ValueError("existing directory does not contain a matching benchmark manifest; choose a new output directory")
+    #read the CSVs (eia930_csv.collect_rows) for the whole date range.
     if records is None:
         records = collect_rows(paths, start, stop)
+    #decide which days are usable. A day is "complete" for an authority only if it passes
+    #the SAME validation the pipeline's Transform stage uses (normalize_batch_rows):
+    #all 24 hours present for solar, wind, demand and every load zone, numeric values, etc.
+    #days that fail are recorded in `exclusions` with the reason.
     dates = [start + timedelta(days=index) for index in range((stop - start).days)]
     coverage = {}
     shared = set(dates)
@@ -66,10 +85,13 @@ def import_csv(
                 continue
             complete.add(day)
         coverage[authority] = {"complete_days": len(complete), "exclusions": exclusions}
+        #keep only days that are complete for EVERY authority, so all four chains
+        #always process the same days. For 2024-2025 this leaves 700 of 731 days.
         shared.intersection_update(complete)
     if not shared:
         raise ValueError("the four authorities have no shared complete UTC days")
     selected = sorted(shared)
+    #workload sizes: always 1, 7, 30 and "all available days" (700), plus any --extra-cohort (334).
     cohorts = list(replay_cohorts(len(selected), extra_cohorts))
     result = {
         "version": 2, "source_files": sources, "authorities": list(ZONES),
@@ -79,11 +101,16 @@ def import_csv(
         **({"extra_cohorts": extra_cohorts} if extra_cohorts else {}),
         "excluded_utc_dates": [str(day) for day in dates if day not in shared],
         "coverage": coverage,
+        #expected observation count per workload:
+        #days * 24 hours * (3 series per authority * 4 authorities + 36 zones)
+        #= days * 1,152  ->  1 day = 1,152, 700 days = 806,400.
         "cohort_observations": {
             str(size): size * 24 * sum(len(SERIES) + len(zones) for zones in ZONES.values())
             for size in cohorts
         },
     }
+    #[skim] write to a temp directory and rename it into place, so a crash never
+    #leaves a half-written manifest behind.
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as scratch:
         directory = Path(scratch) / "replay"
@@ -93,6 +120,7 @@ def import_csv(
     return result
 
 
+#[skim] command-line wrapper: parse flags, call import_csv, print observations per workload.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", type=Path, default=Path("data"))
